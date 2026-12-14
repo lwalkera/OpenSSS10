@@ -70,6 +70,11 @@ OpenBeken then sends the image to the MCU with the Tuya upgrade commands
 minute. CI artifacts can be sent the same way:
 `tools/ota.py <address> pir-switch.bin`.
 
+If OpenBeken has a web password, `make ota` and `make webapp` ask for it
+(user name `admin`). To skip the prompt, pass `PASSWORD=<password>` to make
+or set `OBK_PASSWORD` in the environment; `PASSWORD=` on the command line
+ends up in your shell history.
+
 This needs an OpenBeken build with MCU update support (`tuyaMcu_otaStart`),
 proposed upstream in
 [OpenBK7231T_App#2246](https://github.com/openshwprojects/OpenBK7231T_App/pull/2246).

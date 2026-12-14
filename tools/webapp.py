@@ -6,6 +6,9 @@ app.js gzipped as app.js.gz (OpenBeken serves .gz files with
 Content-Encoding: gzip). With --set-root, OpenBeken's WebApp URL is pointed
 at /api/lfs/, so "Launch Web Application" (/app) opens it.
 
+If OpenBeken has a web password, it comes from $OBK_PASSWORD, or is asked
+for (user name admin).
+
     tools/webapp.py 192.168.0.108 --set-root
     make webapp IP=192.168.0.108
 """
@@ -16,7 +19,7 @@ import os
 import sys
 import urllib.parse
 
-from ota import http, http_bytes, upload
+from ota import http, http_bytes, login, upload
 
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "openbeken", "webapp")
 ROOT = "/api/lfs/"
@@ -37,6 +40,7 @@ def main():
                         help=f"set OpenBeken's WebApp URL to {ROOT} (the app on the device)")
     args = parser.parse_args()
 
+    login(args.ip)
     for name, data in files():
         print(f"uploading {name} ({len(data)} bytes)", flush=True)
         upload(args.ip, name, data)

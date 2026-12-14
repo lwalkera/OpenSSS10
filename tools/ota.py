@@ -10,14 +10,21 @@ OpenBeken is restarted first: after days of uptime its heap can be too low
 for the upload, and it reboots itself partway through. --no-reboot skips
 this.
 
+If OpenBeken has a web password, it comes from $OBK_PASSWORD, or is asked
+for (user name admin).
+
     tools/ota.py 192.168.0.108 build/pir-switch.bin
     make ota IP=192.168.0.108
 """
 import argparse
+import base64
+import getpass
 import json
+import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.client import HTTPConnection
@@ -28,8 +35,40 @@ PRODUCT_KEY = b"urlxtrtlq9fjkv2d"
 PRODUCT_KEY_OFFSET = 0x1000
 
 
+# Basic auth header for OpenBeken's web password, set by login()
+HEADERS = {}
+
+
+def login(ip):
+    """Find out whether OpenBeken asks for its web password; get it if so.
+
+    OpenBeken's user name is admin. The password comes from $OBK_PASSWORD,
+    or is asked for when there is a terminal.
+    """
+    password = os.environ.get("OBK_PASSWORD")
+    for attempt in range(3):
+        if password is not None:
+            token = base64.b64encode(f"admin:{password}".encode()).decode()
+            HEADERS["Authorization"] = f"Basic {token}"
+        try:
+            http(f"http://{ip}/api/info", timeout=10)
+            return
+        except urllib.error.HTTPError as e:
+            if e.code != 401:
+                raise
+        except OSError as e:
+            sys.exit(f"cannot reach OpenBeken at {ip}: {e}")
+        if password is not None:
+            print(f"{ip} refused the web password", file=sys.stderr)
+        if not sys.stdin.isatty():
+            sys.exit(f"{ip} needs its web password: set OBK_PASSWORD")
+        password = getpass.getpass(f"OpenBeken web password for {ip} (user admin): ")
+    sys.exit("giving up")
+
+
 def http(url, data=None, timeout=30):
-    req = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET")
+    req = urllib.request.Request(url, data=data, headers=HEADERS,
+                                 method="POST" if data is not None else "GET")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="replace")
 
@@ -44,6 +83,8 @@ def upload(ip, name, data, chunk=1024, rate=1536):
     conn = HTTPConnection(ip, timeout=60)
     conn.putrequest("POST", f"/api/lfs/{name}")
     conn.putheader("Content-Length", str(len(data)))
+    for k, v in HEADERS.items():
+        conn.putheader(k, v)
     conn.endheaders()
     for pos in range(0, len(data), chunk):
         conn.send(data[pos:pos + chunk])
@@ -54,7 +95,8 @@ def upload(ip, name, data, chunk=1024, rate=1536):
 
 
 def http_bytes(url, timeout=30):
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
+    req = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
 
@@ -121,6 +163,7 @@ def main():
         sys.exit(f"{args.image}: product key missing at offset 0x{PRODUCT_KEY_OFFSET:X}; "
                  "the MCU would reject it")
 
+    login(args.ip)
     if not args.no_reboot:
         restart_openbeken(args.ip)
 

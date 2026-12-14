@@ -116,6 +116,14 @@ flash: $(BUILD)/$(TARGET).bin
 	$(OPENOCD) $(OPENOCD_CFG) $(OPENOCD_HALT) \
 	  -c "ft32_flash_write_bin $< $(APP_BASE)" -c "reset run" -c shutdown
 
+# OpenBeken's web password (user admin) for ota and webapp: PASSWORD=..., or
+# OBK_PASSWORD in the environment; without either, the tools ask for it when
+# the device wants one. Exported rather than passed as an argument, so it
+# isn't echoed or visible in the process list.
+ifdef PASSWORD
+export OBK_PASSWORD := $(PASSWORD)
+endif
+
 # Update the MCU over Wi-Fi through OpenBeken (needs its tuyaMcu_otaStart
 # command): make ota IP=192.168.0.108
 ota: $(BUILD)/$(TARGET).bin
