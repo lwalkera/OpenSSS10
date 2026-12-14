@@ -109,7 +109,7 @@ static uint16_t encode_bit(unsigned bit, uint8_t *p)
   switch (bit)
   {
   case RB_SWITCH:       return put_u8(p, DP_SWITCH, DP_TYPE_BOOL, dp.sw);
-  case RB_RESTART:      return put_u8(p, DP_RESTART, DP_TYPE_BOOL, 1);
+  case RB_MODULE_ACTION: return put_u8(p, DP_MODULE_ACTION, DP_TYPE_ENUM, dp.module_action);
   case RB_COUNTDOWN:    return put_value(p, DP_COUNTDOWN, (int32_t)dp.countdown);
   case RB_PIR_SENS:     return put_u8(p, DP_PIR_SENS, DP_TYPE_ENUM, dp.pir_sens);
   case RB_HOLDOFF:      return put_value(p, DP_HOLDOFF, (int32_t)dp.holdoff_s);

@@ -106,9 +106,14 @@ setChannelType 22 Dimmer
 setChannelLabel 22 Nightlight_blue
 linkTuyaMCUOutputToChannel 131 val 22
 
-// DP 132 - restart request: the MCU reports 1 when the button is held 15 s
-// (its reset line does not restart this module), then restarts itself on
-// release. No channel type, so Home Assistant doesn't show it. The channel
-// goes back to 0 first so the next request is a change again.
-linkTuyaMCUOutputToChannel 132 bool 23
+// DP 132 - module action, reported on long button holds:
+//   1 = restart (held 15 s, then released; the MCU's reset line does not
+//       restart this module, and the MCU restarts itself afterwards)
+//   2 = clear the web password and restart (held 20 s): the recovery for a
+//       lost password, which is also the WPA2 key of the device's own
+//       access point (needs openbeken/patches/0004)
+// No channel type, so Home Assistant doesn't show it. The channel goes back
+// to 0 first so the next request is a change again.
+linkTuyaMCUOutputToChannel 132 enum 23
 addChangeHandler Channel23 == 1 backlog setChannel 23 0; reboot
+addChangeHandler Channel23 == 2 backlog setChannel 23 0; clearWebPassword; reboot

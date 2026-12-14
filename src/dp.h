@@ -41,9 +41,12 @@
 #define DP_NL_RED          129
 #define DP_NL_GREEN        130
 #define DP_NL_BLUE         131
-/* Report-only, sent once on a 15 s button hold: asks the Wi-Fi module to
-   restart (OpenBeken: autoexec.bat reboots on it). Not in the stock firmware */
-#define DP_RESTART         132
+/* Report-only enum, sent on long button holds: an action for the Wi-Fi
+   module, which OpenBeken's autoexec.bat carries out. Not in the stock
+   firmware */
+#define DP_MODULE_ACTION   132
+#define MODULE_ACTION_RESTART       1   /* 15 s hold: reboot */
+#define MODULE_ACTION_CLEAR_PASSWD  2   /* 20 s hold: clear the web password, reboot */
 
 /* Report-dirty bits */
 enum {
@@ -73,7 +76,7 @@ enum {
   RB_NL_GREEN = 29,
   RB_NL_BLUE = 30,
   RB_COUNT = 31,
-  RB_RESTART = 31        /* DP 132; on request only, not in RB_ALL */
+  RB_MODULE_ACTION = 31  /* DP 132; on request only, not in RB_ALL */
 };
 
 #define RB_ALL  ((1u << RB_COUNT) - 1u)
@@ -101,6 +104,7 @@ typedef struct {
   uint8_t light;            /* 125 */
   uint8_t sound_peak;       /* 126 */
   bool ambient;             /* 127 */
+  uint8_t module_action;    /* 132, MODULE_ACTION_* (RAM only) */
   uint8_t nl_white;         /* 128..131, night-light levels 0..100 */
   uint8_t nl_red;
   uint8_t nl_green;

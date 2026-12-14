@@ -28,6 +28,7 @@
 #define BUTTON_DEBOUNCE_MS    50
 #define BUTTON_LONG_MS        6000
 #define BUTTON_RESTART_MS     15000
+#define BUTTON_CLEAR_PASSWD_MS 20000
 #define RESTART_SEND_MS       2000    /* longest wait for DP 132 to go out */
 #define DEFAULT_TAG           "CF.20"
 
@@ -103,9 +104,11 @@ static struct {
   bool r_ambient;
   uint8_t r_light;
   bool r_valid;
-  bool restart_pending;   /* 15 s hold: restart once the button is released */
-  bool restart_released;
+  bool restart_pending;   /* released at 15 s: restart once DP 132 is out */
   sw_timer_t restart_timer;
+  uint8_t hold_led;       /* indicator override while held, HOLD_* or 0 */
+  uint8_t hold_led_shown;
+  uint16_t hold_pair_bits; /* LED pairing bits before the 6 s blink */
 } app;
 
 /* ------------------------------------------------------------------------ */
@@ -927,18 +930,30 @@ void app_register_tuya(void)
 /* ------------------------------------------------------------------------ */
 /* Button (spec §14.5)                                                      */
 
+/*
+ * Hold stages. Reaching a stage while the button is held only changes the
+ * indicator (except the last one); the action runs on release, so a longer
+ * hold passes through the shorter ones without triggering them:
+ *   < 6 s   toggle the load
+ *   6 s     white blink; on release: pairing
+ *   15 s    (this firmware) steady red; on release: restart module and MCU
+ *   20 s    (this firmware) blue blink and clear the module's web password
+ */
+enum { HOLD_SHORT, HOLD_PAIR, HOLD_RESTART, HOLD_CLEAR_PASSWD, HOLD_STAGES };
+
+static const uint16_t hold_stage_ms[HOLD_STAGES] = {
+  0, BUTTON_LONG_MS, BUTTON_RESTART_MS, BUTTON_CLEAR_PASSWD_MS,
+};
+
 static struct {
   bool stable;          /* debounced: true = pressed */
   bool raw;
   sw_timer_t debounce;
-  sw_timer_t long_timer;
-  sw_timer_t restart_timer;
-  bool long_fired;
-  bool restart_fired;
-  bool short_event;
-  bool long_hint_event;   /* held 6 s: show the pairing blink */
-  bool long_event;        /* released after 6 s, before 15 s: pair */
-  bool restart_event;     /* held 15 s */
+  sw_timer_t stage_timer; /* until the next stage */
+  uint8_t stage;          /* reached in this press */
+  bool short_event;       /* released before 6 s */
+  bool stage_event;       /* a new stage was reached while held */
+  bool release_event;     /* released at stage >= HOLD_PAIR */
 } btn;
 
 static void button_init(void)
@@ -963,31 +978,25 @@ void button_poll(void)
     btn.stable = raw;
     if (raw)
     {
-      timer_set_ms(&btn.long_timer, BUTTON_LONG_MS);
-      timer_set_ms(&btn.restart_timer, BUTTON_RESTART_MS);
-      btn.long_fired = false;
-      btn.restart_fired = false;
+      btn.stage = HOLD_SHORT;
+      timer_set_ms(&btn.stage_timer, hold_stage_ms[HOLD_PAIR]);
     }
-    else if (!btn.long_fired)
+    else if (btn.stage == HOLD_SHORT)
     {
       btn.short_event = true;
     }
-    else if (!btn.restart_fired)
+    else
     {
-      btn.long_event = true;
+      btn.release_event = true;
     }
   }
-  /* Pairing starts on release, not at 6 s, so a 15 s hold never sends the
-     module into pairing (OpenBeken then leaves Wi-Fi for its own AP) */
-  if (btn.stable && !btn.long_fired && timer_expired(&btn.long_timer))
+  if (btn.stable && btn.stage + 1 < HOLD_STAGES && timer_expired(&btn.stage_timer))
   {
-    btn.long_fired = true;
-    btn.long_hint_event = true;
-  }
-  if (btn.stable && !btn.restart_fired && timer_expired(&btn.restart_timer))
-  {
-    btn.restart_fired = true;
-    btn.restart_event = true;
+    btn.stage++;
+    btn.stage_event = true;
+    if (btn.stage + 1 < HOLD_STAGES)
+      timer_set_ms(&btn.stage_timer,
+                   (uint32_t)(hold_stage_ms[btn.stage + 1] - hold_stage_ms[btn.stage]));
   }
 }
 
@@ -1162,6 +1171,75 @@ void app_init(void)
   button_init();
 }
 
+/* Indicator while a long hold is in progress (spec §14.5) */
+static void render_hold_led(void)
+{
+  if (app.hold_led == app.hold_led_shown)
+    return;
+  app.hold_led_shown = app.hold_led;
+  led_set_target(100);
+  if (app.hold_led == HOLD_RESTART)
+    led_set(LED_RED, LED_STEADY, 0);
+  else
+    led_set(LED_BLUE, LED_BLINK, LED_FOREVER);
+}
+
+static void send_module_action(uint8_t action)
+{
+  dp.module_action = action;
+  dp_report(RB_MODULE_ACTION);
+}
+
+static void hold_stage_reached(void)
+{
+  btn.stage_event = false;
+  switch (btn.stage)
+  {
+  case HOLD_PAIR:
+    app.hold_pair_bits = app.led_word & LW_PAIR_MASK;
+    set_pair_led(LW_PAIR_BLINK);
+    break;
+  case HOLD_RESTART:
+    app.hold_led = HOLD_RESTART;
+    break;
+  case HOLD_CLEAR_PASSWD:
+    /* Recovery for a lost web password, which is also the WPA2 key of
+       OpenBeken's own access point: autoexec.bat clears it and reboots */
+    send_module_action(MODULE_ACTION_CLEAR_PASSWD);
+    app.hold_led = HOLD_CLEAR_PASSWD;
+    break;
+  }
+}
+
+static void hold_released(void)
+{
+  btn.release_event = false;
+  switch (btn.stage)
+  {
+  case HOLD_PAIR:
+    app.sup_state = SUP_PAIR_ENTER;
+    break;
+  case HOLD_RESTART:
+    /*
+     * Restart the module with DP 132, which autoexec.bat turns into a
+     * reboot (PB10 does not restart the module on this board), then the
+     * MCU. Acting on release keeps the MCU from booting into the factory
+     * test, which a reset with the button held would start.
+     */
+    send_module_action(MODULE_ACTION_RESTART);
+    app.restart_pending = true;
+    timer_set_ms(&app.restart_timer, RESTART_SEND_MS);
+    break;
+  default:
+    /* The password was cleared at 20 s; back to normal */
+    app.hold_led = 0;
+    app.hold_led_shown = 0;
+    set_pair_led(app.hold_pair_bits);
+    app.r_valid = false;
+    break;
+  }
+}
+
 void app_poll(void)
 {
   uint32_t sec = clock_seconds();
@@ -1174,43 +1252,17 @@ void app_poll(void)
       btn.short_event = false;
       app_switch(!dp.sw, SRC_MANUAL);
     }
-    if (btn.long_hint_event)
-    {
-      btn.long_hint_event = false;
-      set_pair_led(LW_PAIR_BLINK);
-    }
-    if (btn.long_event)
-    {
-      btn.long_event = false;
-      app.sup_state = SUP_PAIR_ENTER;
-    }
-    if (btn.restart_event)
-    {
-      /*
-       * 15 s hold (this firmware only): ask the Wi-Fi module to restart
-       * with DP 132, which OpenBeken's autoexec.bat turns into a reboot;
-       * the module reset line PB10 does not restart the module on this
-       * board. The MCU restarts once the button is released: a reset while
-       * it is still held would boot into the factory test. Steady red until
-       * then.
-       */
-      btn.restart_event = false;
-      dp_report(RB_RESTART);
-      app.restart_pending = true;
-      app.led_word = LW_FACTORY | LED_RED;
-    }
+    if (btn.stage_event)
+      hold_stage_reached();
+    if (btn.release_event)
+      hold_released();
   }
 
   if (app.restart_pending)
   {
-    render_leds();
+    render_hold_led();
     dp_report_poll();
-    if (!btn.stable && !app.restart_released)
-    {
-      app.restart_released = true;
-      timer_set_ms(&app.restart_timer, RESTART_SEND_MS);
-    }
-    if (app.restart_released && (dp_report_idle() || timer_expired(&app.restart_timer)))
+    if (dp_report_idle() || timer_expired(&app.restart_timer))
     {
       if (app.settings_dirty || app.sched_dirty || app.nl_dirty)
         app_save_all();
@@ -1247,7 +1299,10 @@ void app_poll(void)
       app.led_word &= (uint16_t)~LW_NIGHTLIGHT;
   }
 
-  render_leds();
+  if (app.hold_led)
+    render_hold_led();
+  else
+    render_leds();
   dp_report_poll();
   save_poll();
 }

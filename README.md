@@ -98,6 +98,11 @@ at the commit the patches in `openbeken/patches/` are based on:
   (`tuyaMcu_otaStart`).
 - `0003`: daylight saving time rules (`time_setDST`) on Beken. The code is
   upstream but switched off there for Beken. `autoexec.bat` sets them.
+- `0004`: the device's own access point uses WPA2 with the web password as
+  its key (open when there is none), and doesn't ask for the password again
+  once you have joined it. Web passwords need 8-32 characters. On an open
+  access point the WiFi page leaves stored passwords out. Holding the
+  switch's button for 20 s clears a lost web password (`clearWebPassword`).
 
 The working tree only takes the whole series at once. After adding a patch,
 reset the submodule first (this discards changes made there):
