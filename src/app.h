@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "sched_codec.h"
+
 /* Switch trigger sources (spec §14.1) */
 enum {
   SRC_MANUAL = 0,   /* DP 1, button, wall switch */
@@ -17,6 +19,7 @@ enum {
 #define LW_COLOR_MASK    0x003Fu
 #define LW_WHITE         0x0001u   /* white at DP 101 level */
 #define LW_CYAN          0x001Cu   /* cyan at DP 102 level */
+#define LW_GREEN         0x0014u   /* green at DP 102 level (forced on) */
 #define LW_FACTORY       0x0020u   /* bits 4-5 = 10: steady 100 % on bits 0-3 */
 #define LW_PAIR_MASK     0x00C0u
 #define LW_PAIR_BLINK    0x0040u   /* white blink forever (pairing) */
@@ -37,6 +40,11 @@ void wallswitch_poll(void);
 
 /* Switch the load (spec §14.1) */
 void app_switch(bool on, uint8_t src);
+
+/* Double press: the load stays on, without auto-off or the end-of-entry
+   switch-off, until it is switched off or a schedule entry starts */
+bool app_forced_on(void);
+void app_schedule_entry_started(const sched_entry_t *e);
 
 /* Register the Tuya callbacks */
 void app_register_tuya(void);

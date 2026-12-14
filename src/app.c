@@ -26,6 +26,7 @@
 #define TEST_MODE_TIMEOUT_S   900
 #define TEST_HOLDOFF_S        3
 #define BUTTON_DEBOUNCE_MS    50
+#define BUTTON_DOUBLE_MS      400     /* longest gap between double presses */
 #define BUTTON_LONG_MS        6000
 #define BUTTON_RESTART_MS     15000
 #define BUTTON_CLEAR_PASSWD_MS 20000
@@ -75,6 +76,7 @@ static struct {
   uint8_t last_src;
   uint8_t load_state;
   sw_timer_t load_timer;         /* hold-off or auto-off */
+  bool forced_on;                /* double press: no auto-off, no end-of-entry off */
 
   uint8_t connected;
   uint8_t wifi_status;
@@ -262,9 +264,26 @@ void app_load(void)
 void app_switch(bool on, uint8_t src)
 {
   dp.sw = on;
+  if (!on)
+    app.forced_on = false;
   app.load_state = on ? LS_ON_REQ : LS_OFF_REQ;
   app.last_src = src;
   dp_report(RB_SWITCH);
+}
+
+bool app_forced_on(void)
+{
+  return app.forced_on;
+}
+
+void app_schedule_entry_started(const sched_entry_t *e)
+{
+  if (!app.forced_on)
+    return;
+  /* The new entry takes over the lit load: its auto-off starts now */
+  app.forced_on = false;
+  if (e->off_mode == SCHED_OFF_AUTO)
+    timer_set_s(&app.load_timer, e->autooff_s);
 }
 
 void app_set_led_word(uint16_t word)
@@ -292,7 +311,10 @@ static void update_color(void)
               light_dark() ? LW_WHITE : LW_CYAN);
     break;
   case LS_ON:
-    set_color(rec && rec->off_mode == SCHED_OFF_AUTO ? LW_WHITE : LW_CYAN);
+    if (app.forced_on)
+      set_color(LW_GREEN);
+    else
+      set_color(rec && rec->off_mode == SCHED_OFF_AUTO ? LW_WHITE : LW_CYAN);
     break;
   default:
     break;
@@ -418,7 +440,7 @@ static void load_poll(void)
     break;
 
   case LS_ON:
-    if (rec && rec->off_mode == SCHED_OFF_AUTO)
+    if (rec && rec->off_mode == SCHED_OFF_AUTO && !app.forced_on)
     {
       if (pir_motion() || sound_triggered())
         timer_set_s(&app.load_timer, rec->autooff_s);
@@ -934,7 +956,10 @@ void app_register_tuya(void)
  * Hold stages. Reaching a stage while the button is held only changes the
  * indicator (except the last one); the action runs on release, so a longer
  * hold passes through the shorter ones without triggering them:
- *   < 6 s   toggle the load
+ *   < 6 s   toggle the load, once no second press has followed within
+ *           400 ms; a second short press is a double press: the load is
+ *           forced on (no auto-off, no end-of-entry off) until it is
+ *           switched off or a schedule entry starts
  *   6 s     white blink; on release: pairing
  *   15 s    (this firmware) steady red; on release: restart module and MCU
  *   20 s    (this firmware) blue blink and clear the module's web password
@@ -951,7 +976,11 @@ static struct {
   sw_timer_t debounce;
   sw_timer_t stage_timer; /* until the next stage */
   uint8_t stage;          /* reached in this press */
-  bool short_event;       /* released before 6 s */
+  bool short_event;       /* released before 6 s, no second press */
+  bool double_event;      /* second short press within BUTTON_DOUBLE_MS */
+  bool first_released;    /* a short press waits for a possible second */
+  bool second_press;      /* this press followed a short one in time */
+  sw_timer_t double_timer;
   bool stage_event;       /* a new stage was reached while held */
   bool release_event;     /* released at stage >= HOLD_PAIR */
 } btn;
@@ -980,15 +1009,27 @@ void button_poll(void)
     {
       btn.stage = HOLD_SHORT;
       timer_set_ms(&btn.stage_timer, hold_stage_ms[HOLD_PAIR]);
+      btn.second_press = btn.first_released;
+      btn.first_released = false;
     }
-    else if (btn.stage == HOLD_SHORT)
-    {
-      btn.short_event = true;
-    }
-    else
+    else if (btn.stage != HOLD_SHORT)
     {
       btn.release_event = true;
     }
+    else if (btn.second_press)
+    {
+      btn.double_event = true;
+    }
+    else
+    {
+      btn.first_released = true;
+      timer_set_ms(&btn.double_timer, BUTTON_DOUBLE_MS);
+    }
+  }
+  if (btn.first_released && timer_expired(&btn.double_timer))
+  {
+    btn.first_released = false;
+    btn.short_event = true;
   }
   if (btn.stable && btn.stage + 1 < HOLD_STAGES && timer_expired(&btn.stage_timer))
   {
@@ -1007,9 +1048,10 @@ bool button_held(void)
 
 bool button_take_press(void)
 {
-  bool e = btn.short_event;
+  bool e = btn.short_event || btn.double_event;
 
   btn.short_event = false;
+  btn.double_event = false;
   return e;
 }
 
@@ -1251,6 +1293,12 @@ void app_poll(void)
     {
       btn.short_event = false;
       app_switch(!dp.sw, SRC_MANUAL);
+    }
+    if (btn.double_event && app.boot_done)
+    {
+      btn.double_event = false;
+      app_switch(true, SRC_MANUAL);
+      app.forced_on = true;
     }
     if (btn.stage_event)
       hold_stage_reached();

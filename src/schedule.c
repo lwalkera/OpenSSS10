@@ -124,12 +124,16 @@ void schedule_poll(void)
   const sched_entry_t *e = sched_match(schedules, localtime_sow());
 
   if (new_minute && prev && prev != &sched_default.e[0] && e != prev &&
-      minute == prev->end_min && prev->off_mode == SCHED_OFF_AT_END)
+      minute == prev->end_min && prev->off_mode == SCHED_OFF_AT_END &&
+      !app_forced_on())
     app_switch(false, SRC_TIMER);
 
   if (e)
   {
     apply_preset(e->preset);
+    /* An entry starting ends a double-press forced on */
+    if (new_minute && e != prev && minute == e->start_min)
+      app_schedule_entry_started(e);
     if (new_minute && e->mode == SCHED_MODE_ON_AT_START && minute == e->start_min)
       app_switch(true, SRC_TIMER);
   }

@@ -408,7 +408,7 @@ Re-rendered when the word, DP 127 or the light level changes by ≥ 10. Checked 
 | bit 15 | Green (PB13) breathe at 100 % (DP 115 sensor test waiting) |
 | otherwise | Steady, mask = bits 0–3, level = DP[101/102/105/107] selected by bits 4–5, or the ambient table if DP 127 is on |
 
-Normal words: **0x01** = white at DP 101 level, **0x1C** = cyan at DP 102 level.
+Normal words: **0x01** = white at DP 101 level, **0x1C** = cyan at DP 102 level; **this firmware only:** **0x14** = green at DP 102 level (forced on, §14.5).
 
 **This firmware only:** bit 14 selects the night-light. Each output is then lit at its own DP 128–131 level (white, red, green, blue), fading one step per 20 ms. It is checked right after the preview, so it also wins over the pairing and connection-lost effects. The bit is set while the night-light is lit (§14.2) and for 5 s after a DP 128–131 change.
 
@@ -430,6 +430,7 @@ Low 6 bits of the word, driven by the load state machine (§14.1) and the active
 | 4 (manual-off hold-off) | cyan | cyan |
 | 5 (armed / off) | cyan | white if `rec.mode == 2 && dark`, otherwise cyan |
 | 7 (on) | cyan | white if `rec.off_mode == 2`, otherwise cyan |
+| 7, forced on by a double press (this firmware only, §14.5) | green | green |
 
 With the default record (§13.3) this gives: **on → white, off (armed, dark) → white, manually switched off → cyan for DP 50 seconds, then white.**
 
@@ -719,7 +720,8 @@ Runs on minute boundaries once time is known.
   - apply the light preset,
   - if `mode == 1` and now == start → `switch(1, src=1)`,
   - arm a minute timer for the end time,
-  - at the end, if `off_mode == 1` → `switch(0, src=1)`.
+  - at the end, if `off_mode == 1` → `switch(0, src=1)`; **this firmware only:** skipped while the load is forced on by a double press (§14.5),
+  - **this firmware only:** an entry's start minute ends a double-press forced on (§14.5).
 - **No match:** active record = none, so PIR is inactive and the LEDs are cyan.
 
 ---
@@ -751,7 +753,7 @@ void load_switch(bool on, uint8_t src) {
 | 4 | Hold-off | Wait for the timer → 5 (LED cyan meanwhile) |
 | 5 | Off / armed | Re-render LEDs when the dark flag changes. DP 115 = 2: motion → DP 115 = 1, `switch(1,2)`. DP 115 = 4: sound → DP 115 = 3, `switch(1,2)`. Otherwise: record mode 2 && dark && motion → `switch(1,2)`. **[C]** (`@0x080053D0`) While DP 115 is 2 or 4, only that test's sensor is checked; the normal PIR rule is skipped. |
 | 6 | Switch-on requested | `triac_set(1, DP103)`. If the record has off_mode 2, start the auto-off timer (`autooff_s`) → 7. Update LED color. |
-| 7 | On | If the record has off_mode 2: motion or sound restarts the auto-off timer; on expiry → `switch(0,2)`. |
+| 7 | On | If the record has off_mode 2: motion or sound restarts the auto-off timer; on expiry → `switch(0,2)`. **This firmware only:** not while forced on by a double press (§14.5). |
 
 **Night-light, schedule mode 3 (this firmware only).** Motion never switches the load in this mode; it lights the night-light instead (LED word bit 14, §10.4).
 - **State 5 (off/armed):** motion while the dark flag is set lights the night-light for the entry's `autooff_s`. The dark flag is checked only at that moment, so the LEDs' own light can't switch it off again. While lit, motion or sound restarts the timer; on expiry it goes out.
@@ -800,7 +802,8 @@ Any write restarts a 900 s timeout; when it expires, DP 115 returns to 0 and LED
 
 ### 14.5 Inputs **[C]**
 - **PF7 button** (`@0x08002B44`, 50 ms debounce):
-  - short press (< 6 s) toggles the load, `switch(!dp1, 0)`,
+  - short press (< 6 s) toggles the load, `switch(!dp1, 0)`. **This firmware only:** the toggle waits 400 ms after the release for a second press,
+  - **this firmware only:** double press (a second short press starting within 400 ms of the first one's release) → `switch(1, 0)` and the load is **forced on**: while forced, the auto-off of an `off_mode` 2 entry and the end-of-entry switch-off of an `off_mode` 1 entry are skipped, and the indicator is green (LED word 0x14: green at the DP 102 level). It ends when the load is switched off by any source (a short press, DP 1, the wall switch, a countdown, a sensor test), or when a schedule entry starts (its start minute, §13.4); the load then stays on and follows that entry, whose auto-off timer starts then. A second press that is held instead starts the hold stages below, and the first press is dropped,
   - hold 6 s → pairing (state 0x19),
   - **this firmware only:** each hold stage only changes the indicator while the button is held, and its action runs on release, so a longer hold passes through the shorter ones. Pairing therefore starts when the button is released after 6 s, not at the 6 s mark (the white blink still starts at 6 s), and a longer hold never sends cmd 0x05, which makes OpenBeken leave the Wi-Fi network for its own access point,
   - **this firmware only:** hold 15 s → steady red; released before 20 s → DP 132 = 1 (restart) is reported, which OpenBeken's `autoexec.bat` turns into a reboot. PB10 does not restart the module on this board: after a 100 ms pulse OpenBeken kept running. Once the report has gone out (at most 2 s), pending settings are saved and the MCU resets itself; if the report could not be sent, PB10 is pulsed first. Acting on release keeps the MCU from booting into the factory test,
